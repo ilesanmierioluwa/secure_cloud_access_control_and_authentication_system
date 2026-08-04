@@ -25,6 +25,7 @@ function createApp() {
   app.use(cookieParser());
 
   app.get('/health', (req, res) => {
+    console.log('health ping');
     res.json({ status: 'ok', time: new Date().toISOString() });
   });
 
@@ -39,10 +40,31 @@ function createApp() {
 }
 
 async function startServer() {
+  console.log('[start] begin');
   const app = createApp();
-  await connectDB();
+
+  let connected = false;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      console.log('[start] connectDB attempt', attempt);
+      await connectDB();
+      connected = true;
+      console.log('[start] DB connected');
+      break;
+    } catch (err) {
+      console.error('[start] DB attempt', attempt, 'failed:', err.message);
+      if (attempt < 5) {
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
+  }
+  if (!connected) {
+    throw new Error('Failed to connect to database after 5 attempts');
+  }
+
+  console.log('[start] listening on', config.port);
   const server = app.listen(config.port, () => {
-    console.log(`Server running on http://localhost:${config.port} (${config.nodeEnv})`);
+    console.log('Server running on http://localhost:' + config.port + ' (' + config.nodeEnv + ')');
   });
   return { app, server };
 }
