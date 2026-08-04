@@ -6,24 +6,9 @@ const api = axios.create({
   withCredentials: true,
 });
 
-api.interceptors.response.use(
-  (r) => r,
-  async (error) => {
-    if (error.response?.status === 401 && !error.config._retry) {
-      error.config._retry = true;
-      try {
-        const { data } = await api.post('/auth/refresh');
-        if (data.accessToken) {
-          error.config.headers.Authorization = `Bearer ${data.accessToken}`;
-          return api(error.config);
-        }
-      } catch (refreshErr) {
-        return Promise.reject(refreshErr);
-      }
-    }
-    return Promise.reject(error);
-  }
-);
+const REFRESH_PATH = '/auth/refresh';
+let refreshPromise = null;
+let authChangeListener = null;
 
 export function setAuthToken(token) {
   if (token) {
@@ -32,5 +17,49 @@ export function setAuthToken(token) {
     delete api.defaults.headers.common.Authorization;
   }
 }
+
+export function onAuthChange(cb) {
+  authChangeListener = cb;
+}
+
+async function doRefresh() {
+  const { data } = await api.post(REFRESH_PATH);
+  if (data.accessToken) {
+    setAuthToken(data.accessToken);
+    return data;
+  }
+  throw new Error('No access token returned');
+}
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const { response, config } = error;
+    const isUnauthorized = response && response.status === 401;
+    const isRefreshCall = config && config.url && config.url.startsWith(REFRESH_PATH);
+    const alreadyRetried = config && config._retry;
+
+    if (!isUnauthorized || isRefreshCall || alreadyRetried) {
+      return Promise.reject(error);
+    }
+
+    config._retry = true;
+
+    try {
+      if (!refreshPromise) {
+        refreshPromise = doRefresh().finally(() => {
+          refreshPromise = null;
+        });
+      }
+      const data = await refreshPromise;
+      config.headers.Authorization = `Bearer ${data.accessToken}`;
+      return api(config);
+    } catch (refreshErr) {
+      setAuthToken(null);
+      if (authChangeListener) authChangeListener(false);
+      return Promise.reject(refreshErr);
+    }
+  }
+);
 
 export default api;

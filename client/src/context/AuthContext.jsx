@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import api, { setAuthToken } from '../api/axios';
+import api, { setAuthToken, onAuthChange } from '../api/axios';
 
 const AuthContext = createContext(null);
 
@@ -22,6 +22,12 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     refresh().finally(() => setLoading(false));
+
+    const unsubscribe = onAuthChange(() => {
+      setUser(null);
+    });
+
+    return unsubscribe;
   }, [refresh]);
 
   const login = async (credentials) => {

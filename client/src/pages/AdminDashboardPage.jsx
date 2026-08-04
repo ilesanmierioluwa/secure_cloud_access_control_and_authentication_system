@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import api, { setAuthToken } from '../api/axios';
+import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 
 function Tab({ label, active, onClick }) {
