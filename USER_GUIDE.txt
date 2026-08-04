@@ -1,0 +1,436 @@
+====================================================================
+SECURE CLOUD ACCESS CONTROL AND AUTHENTICATION SYSTEM
+— USER GUIDE —
+====================================================================
+
+TABLE OF CONTENTS
+  1. Project Overview
+  2. Core Concepts Explained
+  3. System Architecture
+  4. Roles and Permission Matrix
+  5. Seeded Demo Accounts
+  6. Getting Started
+  7. Step-by-Step Walkthrough
+  8. API Endpoints Reference
+  9. Running Tests
+ 10. OWASP Security Checklist
+
+====================================================================
+1. PROJECT OVERVIEW
+====================================================================
+
+This is a full-stack defense-in-depth authentication and access control
+system designed for cloud environments. It combines strong password
+policies, multi-factor authentication (MFA), role-based access control
+(RBAC), encrypted token-based session management, audit logging with
+tamper detection, brute-force protection, and suspicious login alerting
+into a single, demonstrable system.
+
+Tech Stack:
+  Backend  : Node.js + Express.js + Mongoose (MongoDB Atlas)
+  Frontend : React (Vite) + Tailwind CSS
+  Testing  : Jest + Supertest (19 tests, 7 suites)
+
+====================================================================
+2. CORE CONCEPTS EXPLAINED
+====================================================================
+
+a) Strong Password Policy
+   -----------------------------------
+   Every password must:
+     - Be at least 12 characters long
+     - Contain at least one uppercase letter (A-Z)
+     - Contain at least one lowercase letter (a-z)
+     - Contain at least one digit (0-9)
+     - Contain at least one special character (!@#$ etc.)
+     - Not appear in any known data breach (checked via the Have I Been
+       Pwned k-anonymity API, with a local top-10,000 common passwords
+       blocklist as fallback)
+   Passwords are stored as bcrypt hashes (cost factor 12) — never in
+   plaintext or reversible encryption.
+
+b) Multi-Factor Authentication (MFA)
+   -----------------------------------
+   After registration, every user must enroll in MFA:
+     1. The server generates a unique TOTP (Time-based One-Time
+        Password) secret.
+     2. A QR code is displayed — the user scans it with an authenticator
+        app (Google Authenticator, Authy, Microsoft Authenticator, etc.).
+     3. The user enters the 6-digit code to confirm enrollment.
+     4. On every subsequent login, after password verification, the user
+        must enter a valid TOTP code before session tokens are issued.
+   The TOTP codes are validated with a ±1 time-step window to tolerate
+   minor clock drift.
+
+c) Role-Based Access Control (RBAC)
+   -----------------------------------
+   Access to resources is governed by a data-driven permission matrix:
+     - Roles are stored in the database with associated permissions.
+     - Permissions are granular (e.g., resource.read.own, users.manage).
+     - A middleware checks the authenticated user's role against the
+       required permission on every protected endpoint.
+     - This check is enforced server-side — not just hidden in the UI.
+       Direct API calls to out-of-scope resources return HTTP 403.
+     - An admin can add or change permissions in the database without
+       modifying any code.
+
+d) Token-Based Session Management
+   -----------------------------------
+   After successful authentication:
+     1. An access token (JWT, 15-min expiry, contains user ID, role,
+        and a unique JTI) is returned in the response body.
+     2. A refresh token (opaque random string, 7-day expiry, hashed
+        server-side) is set as an httpOnly + secure + sameSite=strict
+        cookie — never exposed to JavaScript.
+     3. To get a new access token, the client calls /api/auth/refresh
+        with the cookie. The old refresh token is rotated (revoked and
+        replaced) on each use — a security best practice.
+     4. Server-side revocation: refresh tokens have a DB allow-list;
+        marking a token as revoked instantly invalidates it. An admin
+        can force-logout a user by revoking all their refresh tokens.
+
+e) Brute-Force & Credential-Stuffing Protection
+   -----------------------------------
+     - Account Lockout: 5 failed login attempts for the same account
+       within a 10-minute window triggers a 15-minute lock. The 6th
+       attempt (even with the correct password) is rejected.
+     - IP Rate Limiting: The /login and /password-reset endpoints are
+       limited to 10 requests per IP per 15 minutes, blocking automated
+       credential-stuffing scripts.
+     - Generic Error Messages: All auth failure responses say "Invalid
+       username or password" — an attacker cannot distinguish between
+       "user not found," "wrong password," "account locked," or
+       "account disabled." This prevents user enumeration.
+
+f) Hash-Chained Audit Logging
+   -----------------------------------
+   Every authentication event and access-control decision is logged
+   with: timestamp, user ID (or attempted username), IP address, user
+   agent, and metadata. Each entry is cryptographically chained to the
+   previous one using SHA-256:
+       hash_current = SHA256(hash_prev + serialized_event)
+   The genesis hash is 64 zeros. Any tampering with a log entry breaks
+   the chain and is immediately detectable via the verifyAuditChain()
+   function (accessible from the admin dashboard and CLI).
+
+g) Password Reset Flow
+   -----------------------------------
+     1. User submits email -> system always responds with the same
+        generic message ("If that email exists, a reset link has been
+        sent") regardless of whether the email is registered.
+     2. A single-use, 30-minute expiry reset token is generated and
+        hashed. The raw token is emailed as a link.
+     3. The reset endpoint validates the token against the stored hash,
+        checks it hasn't expired or been used, and allows the user to
+        set a new password (re-running password policy checks).
+     4. The token is marked as used (single-use enforced).
+     5. All of the user's existing refresh tokens are revoked (force
+        logout everywhere), a security best practice after any password
+        change.
+
+h) Suspicious Login Alerting
+   -----------------------------------
+   On every successful login, the system compares the current IP and
+   user-agent against the user's login history. If this combination
+   hasn't been seen in the last 90 days, an email alert is sent:
+     "New login to your account from <location/device>. If this wasn't
+     you, reset your password immediately."
+
+i) Cloud Resources Simulation
+   -----------------------------------
+   The system protects simulated cloud resources (files, servers,
+   settings) with per-role visibility:
+     - Resources have a "visibility_scope": own, team, or all.
+     - standard_user sees only resources they own (scope: own).
+     - manager sees own + team resources.
+     - admin sees all resources across all scopes.
+     - Direct ID access outside your scope returns HTTP 403 — proving
+       RBAC is enforced server-side, not just through UI hiding.
+
+====================================================================
+3. SYSTEM ARCHITECTURE
+====================================================================
+
+    [Browser / API Client]
+            |
+    [React + Vite Frontend]  (port 5173, proxies /api -> 5001)
+            |
+    [Express API Server]     (port 5001)
+            |
+    [Mongoose ODM]
+            |
+    [MongoDB Atlas]
+
+    Middleware pipeline per request:
+      helmet -> cors -> express.json -> cookieParser -> rateLimiter
+      -> authenticateJWT -> requirePermission -> controller -> response
+
+====================================================================
+4. ROLES AND PERMISSION MATRIX
+====================================================================
+
+    Three roles (stored in MongoDB, data-driven):
+
+    ┌─────────────────┬──────────────────────────────────────────────┐
+    │ Role            │ Permissions                                  │
+    ├─────────────────┼──────────────────────────────────────────────┤
+    │ standard_user   │ resource.read.own                            │
+    │ manager         │ resource.read.own, resource.read.team        │
+    │ admin           │ resource.read.own, resource.read.team,       │
+    │                 │ resource.read.all, users.manage, audit.view  │
+    └─────────────────┴──────────────────────────────────────────────┘
+
+    Permissions explained:
+      resource.read.own  — Access your own resources (scope: own)
+      resource.read.team — Access team-level resources
+      resource.read.all  — Access all organization resources (admin)
+      users.manage       — Create/disable/edit users, force logout
+      audit.view         — View and verify the audit log chain
+
+    The permission matrix is data-driven: permissions are stored in the
+    database and mapped to roles via a join. An admin could adjust
+    permissions without changing any source code.
+
+====================================================================
+5. SEEDED DEMO ACCOUNTS
+====================================================================
+
+    ┌─────────────────────────────────────────────────────────────────┐
+    │ Username  │ Password                       │ Role              │
+    ├───────────┼────────────────────────────────┼───────────────────┤
+    │ standard  │ Str0ng#StandardPass!2026       │ standard_user     │
+    │ manager   │ Str0ng#ManagerPass!2026        │ manager           │
+    │ admin     │ Str0ng#AdminPass!2026          │ admin             │
+    └───────────┴────────────────────────────────┴───────────────────┘
+
+    These accounts are created by the seed script (npm run seed) and are
+    ready to use immediately after seeding. All passwords follow the
+    strong password policy (12+ chars, upper+lower+digit+special).
+
+    Seeded Cloud Resources:
+    ┌──────────────────────────┬────────┬─────────────┬─────────────┐
+    │ Resource Name            │ Type   │ Visibility  │ Owned By    │
+    ├──────────────────────────┼────────┼─────────────┼─────────────┤
+    │ Personal Resume.docx     │ file   │ own         │ standard    │
+    │ Private Notes.txt        │ file   │ own         │ manager     │
+    │ Team Sprint Plan         │ file   │ team        │ —           │
+    │ Shared Reports Folder    │ file   │ team        │ —           │
+    │ Production Server vm-01  │ server │ all         │ —           │
+    │ Global Org Settings      │ setting│ all         │ —           │
+    └──────────────────────────┴────────┴─────────────┴─────────────┘
+
+====================================================================
+6. GETTING STARTED
+====================================================================
+
+Prerequisites:
+  - Node.js 18+
+  - MongoDB Atlas connection string
+  - Brevo API key (optional, for email features)
+
+Step 1: Configure the backend
+  cd server
+  cp .env.example .env
+  # Edit .env with your values:
+  #   MONGODB_URI=your_atlas_connection_string
+  #   BREVO_API=your_brevo_api_key  (optional)
+  #   BREVO_EMAIL=your_sender_email  (optional)
+  npm install
+  npm run seed       # Creates roles, permissions, demo users, resources
+  npm start          # Starts on http://localhost:5001
+
+Step 2: Start the frontend
+  cd client
+  npm install
+  npm run dev        # Starts on http://localhost:5173
+
+Step 3: Open http://localhost:5173 in your browser.
+
+====================================================================
+7. STEP-BY-STEP WALKTHROUGH
+====================================================================
+
+This walkthrough follows the exact demo script recommended for project
+defense / demonstration:
+
+1. REGISTRATION — Register a new account with a weak password
+   a) Open the app and click "Create an account."
+   b) Try registering with a weak password like "password123".
+   c) The system rejects it and explains why (too short, missing
+      uppercase, etc.).
+   d) Register successfully with a strong password (e.g.,
+      "MySecure@Cloud2026!").
+
+2. MFA ENROLLMENT
+   a) After registration, login with your new account.
+   b) Navigate to "MFA Setup."
+   c) A QR code appears — scan it with Google Authenticator or Authy.
+   d) Enter the 6-digit code from your authenticator app.
+   e) MFA is now enabled. All future logins require a TOTP code.
+
+3. MFA-PROTECTED LOGIN
+   a) Log out and log back in.
+   b) Enter username + password -> system prompts for MFA code.
+   c) Enter a valid TOTP code -> login succeeds.
+   d) Try entering a wrong MFA code -> login is rejected.
+
+4. ACCOUNT LOCKOUT (Brute-Force Demo)
+   a) Log in as the demo "standard" user.
+   b) Intentionally enter the wrong password 5 times in a row.
+   c) On the 6th attempt, even the CORRECT password is rejected.
+   d) The account is now locked for 15 minutes.
+   e) Switch to the admin account and go to the Admin Dashboard to
+      unlock the "standard" user.
+
+5. RBAC DEMONSTRATION — Standard User
+   a) Log in as standard (username: standard, password: see Section 5).
+   b) Navigate to the Dashboard / Cloud Resources.
+   c) You see ONLY "Personal Resume.docx" — your own resource.
+   d) The team resources ("Team Sprint Plan," "Shared Reports Folder")
+      and admin resources ("Production Server vm-01," "Global Org
+      Settings") are NOT visible.
+
+6. RBAC ENFORCEMENT — Direct API Call (403 Proof)
+   a) Find the ID of a team resource by logging in as manager first.
+   b) Open a new browser tab or use curl/Postman.
+   c) Make a direct GET request to /api/resources/<TEAM_RESOURCE_ID>
+      with the standard user's access token.
+   d) The server returns HTTP 403 Forbidden — proving server-side
+      enforcement, not just UI hiding.
+
+7. RBAC DEMONSTRATION — Manager
+   a) Log in as manager (username: manager, password: see Section 5).
+   b) You see "Private Notes.txt" (own), "Team Sprint Plan" (team),
+      and "Shared Reports Folder" (team) — but NOT the admin-level
+      resources.
+
+8. RBAC DEMONSTRATION — Admin
+   a) Log in as admin (username: admin, password: see Section 5).
+   b) You see ALL six resources across all scopes.
+
+9. ADMIN DASHBOARD
+   a) As admin, click "Admin" in the navigation bar.
+   b) Users Tab:
+      - View all users (standard, manager, admin).
+      - Disable/enable accounts, unlock locked accounts, change roles,
+        force logout any user.
+   c) Audit Logs Tab:
+      - View all authentication and access events (login, MFA, logout,
+        resource access, password resets, etc.).
+      - Filterable by event type, user, IP, date range.
+   d) Active Sessions Tab:
+      - View all currently active refresh tokens with device info, IP,
+        and timestamps.
+      - Click "Force Logout" on any session to revoke it immediately.
+      - The user's next API request will be rejected, requiring re-login.
+   e) Audit Chain Tab:
+      - Click "Verify Audit Chain" to cryptographically verify the
+        hash chain has not been tampered with.
+      - Shows "Chain is intact" with total entry count, or flags the
+        first broken link if tampering is detected.
+
+10. PASSWORD RESET FLOW
+    a) On the login page, click "Forgot password?"
+    b) Enter the user's email and submit.
+    c) The system responds generically: "If that email exists, a reset
+       link has been sent." (Whether or not the email is registered.)
+    d) If Brevo email is configured, a reset link arrives in the inbox.
+       If not, the token is logged to the server console for testing.
+    e) Click the reset link (or paste the token into /reset-password).
+    f) Set a new strong password. The system validates it against the
+       password policy.
+    g) After successful reset:
+       - All previous sessions for that user are revoked.
+       - The reset token cannot be reused (single-use enforced).
+       - The old password no longer works.
+
+11. SUSPICIOUS LOGIN ALERT (if Brevo email is configured)
+    a) Log in from a new IP or browser.
+    b) An email is sent: "New login to your account from <location>."
+    c) The email includes device info and a link to reset the password.
+
+====================================================================
+8. API ENDPOINTS REFERENCE
+====================================================================
+
+    Public (no auth required):
+    ┌──────────┬────────────────────────────────┬───────────────────┐
+    │ Method   │ Path                           │ Notes             │
+    ├──────────┼────────────────────────────────┼───────────────────┤
+    │ POST     │ /api/auth/register             │ Strong pw policy  │
+    │ POST     │ /api/auth/login                │ Rate limited (IP) │
+    │ POST     │ /api/auth/password-reset/req   │ Rate limited (IP) │
+    │ POST     │ /api/auth/password-reset/reset │ Rate limited (IP) │
+    │ POST     │ /api/auth/refresh              │ Uses cookie       │
+    │ GET      │ /health                        │ Health check      │
+    └──────────┴────────────────────────────────┴───────────────────┘
+
+    Authenticated (Bearer token required):
+    ┌──────────┬─────────────────────────────────────────────────────┐
+    │ Method   │ Path                           │ Permission         │
+    ├──────────┼────────────────────────────────┼────────────────────┤
+    │ POST     │ /api/auth/logout               │ —                  │
+    │ POST     │ /api/auth/mfa/enroll           │ —                  │
+    │ POST     │ /api/auth/mfa/enroll/confirm   │ —                  │
+    │ POST     │ /api/auth/mfa/verify           │ —                  │
+    │ POST     │ /api/auth/me                   │ —                  │
+    │ GET      │ /api/resources                 │ resource.read.own  │
+    │ GET      │ /api/resources/:id             │ resource.read.own  │
+    └──────────┴────────────────────────────────┴────────────────────┘
+
+    Admin-only (Bearer token + users.manage / audit.view):
+    ┌──────────┬────────────────────────────────┬───────────────────┐
+    │ Method   │ Path                           │ Permission        │
+    ├──────────┼────────────────────────────────┼───────────────────┤
+    │ GET      │ /api/admin/users               │ users.manage      │
+    │ POST     │ /api/admin/users               │ users.manage      │
+    │ PATCH    │ /api/admin/users/:id           │ users.manage      │
+    │ GET      │ /api/admin/audit-logs          │ audit.view        │
+    │ GET      │ /api/admin/sessions            │ users.manage      │
+    │ POST     │ /api/admin/sessions/force-log  │ users.manage      │
+    │ GET      │ /api/admin/stats               │ users.manage      │
+    │ GET      │ /api/admin/audit-chain/verify  │ audit.view        │
+    └──────────┴────────────────────────────────┴───────────────────┘
+
+====================================================================
+9. RUNNING TESTS
+====================================================================
+
+    cd server
+    npm test
+
+    This runs 19 tests across 7 suites:
+      - Registration (weak password rejection, breach detection,
+        password stored as bcrypt hash, duplicate username rejection)
+      - MFA Login (wrong MFA code rejected, valid code accepted,
+        mfaRequired prompt when code not provided, generic errors)
+      - Account Lockout (5 failures -> lock -> correct password rejected)
+      - RBAC (standard user restricted to own scope, 403 on out-of-scope
+        direct ID access, admin full access, standard 403 on admin routes)
+      - Session Management (revoked refresh token rejected, valid token
+        obtains new access token with rotation)
+      - Password Reset (single-use token enforced, expired token rejected)
+      - Audit Chain (intact after normal events, tampered entry detected)
+
+    Note: Some tests may intermittently fail due to MongoDB Atlas free-tier
+    connection throttling. The test logic is correct — failures are always
+    "ETIMEDOUT" (infrastructure) rather than logic assertions.
+
+====================================================================
+10. OWASP SECURITY CHECKLIST
+====================================================================
+
+    [x] SQL Injection         — Mongoose ODM (parameterized queries)
+    [x] XSS (Cross-Site)      — React escapes output; Helmet CSP headers
+    [x] Broken Auth           — MFA + lockout + rate limit + pw policy
+    [x] Sensitive Data        — bcrypt (cost 12), JWT signed, httpOnly
+    [x] Security Config       — helmet, CORS, secure cookie flags
+    [x] Insufficient Logging  — Hash-chained audit log, every auth event
+    [x] CSRF                  — sameSite=strict cookies, token-based auth
+    [x] Rate Limiting         — IP-based on sensitive endpoints
+    [x] User Enumeration      — Generic error messages on all failures
+    [x] Credential Storage    — bcrypt hashing, never plaintext
+
+====================================================================
+END OF DOCUMENT
+====================================================================

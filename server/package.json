@@ -1,0 +1,53 @@
+{
+  "name": "secure-cloud-access-control-server",
+  "version": "1.0.0",
+  "description": "Secure Cloud Access Control and Authentication System — backend API",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "seed": "node scripts/seed.js",
+    "verify-audit": "node scripts/verifyAuditChain.js",
+    "test": "cross-env NODE_ENV=test jest --runInBand --forceExit",
+    "test:watch": "cross-env NODE_ENV=test jest --watch --runInBand"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testMatch": [
+      "**/tests/**/*.test.js"
+    ],
+    "testTimeout": 90000,
+    "clearMocks": true
+  },
+  "keywords": [
+    "auth",
+    "mfa",
+    "rbac",
+    "jwt",
+    "security"
+  ],
+  "author": "Atipioko Oghenemine",
+  "license": "ISC",
+  "dependencies": {
+    "axios": "^1.19.0",
+    "bcrypt": "^6.0.0",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.6.1",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.9.1",
+    "nodemailer": "^9.0.4",
+    "qrcode": "^1.5.4",
+    "speakeasy": "^2.0.0",
+    "useragent": "^2.3.0"
+  },
+  "devDependencies": {
+    "cross-env": "^10.1.0",
+    "jest": "^30.4.2",
+    "nodemon": "^3.1.14",
+    "supertest": "^7.2.2"
+  }
+}
